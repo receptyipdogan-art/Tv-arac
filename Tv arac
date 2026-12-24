@@ -1,0 +1,274 @@
+name: APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Proje
+        run: |
+          mkdir -p app/src/main/java/com/tv/arac
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.tv.arac'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.tv.arac'
+                  minSdk 23
+                  targetSdk 33
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+              <uses-feature android:name="android.software.leanback" android:required="false"/>
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+              <application android:label="TV Araçlar" android:usesCleartextTraffic="true">
+                  <activity android:name=".Main" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.Material.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/tv/arac/Main.java <<'EOF'
+          package com.tv.arac;
+
+          import android.app.*;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.*;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.*;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+
+          public class Main extends Activity {
+              WebView web;
+              LinearLayout files;
+              TextView info;
+              EditText ip, code;
+              SharedPreferences save;
+              static ServerSocket server;
+              static Main current;
+
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  current = this;
+                  save = getSharedPreferences("a", 0);
+                  if (save.getInt("code", 0) == 0)
+                      save.edit().putInt("code", 1000 + new Random().nextInt(9000)).apply();
+                  if (Build.VERSION.SDK_INT < 29)
+                      requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"}, 1);
+
+                  LinearLayout root = column(), tabs = new LinearLayout(this);
+                  final LinearLayout browser = column();
+                  files = column();
+
+                  Button one = button("TARAYICI"), two = button("DOSYA GÖNDER / AL");
+                  tabs.addView(one, new LinearLayout.LayoutParams(0, -2, 1));
+                  tabs.addView(two, new LinearLayout.LayoutParams(0, -2, 1));
+                  root.addView(tabs);
+
+                  final EditText url = field(browser, "Adres yaz veya ara", "");
+                  url.setImeOptions(2);
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient());
+                  web.setDownloadListener((link, agent, disposition, mime, length) -> {
+                      try {
+                          String name = URLUtil.guessFileName(link, disposition, mime);
+                          DownloadManager.Request r = new DownloadManager.Request(Uri.parse(link));
+                          r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                          r.setNotificationVisibility(1);
+                          ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                          toast("İndiriliyor: " + name);
+                      } catch (Exception e) { toast("İndirilemedi"); }
+                  });
+                  url.setOnEditorActionListener((v, action, ev) -> {
+                      if (ev != null && ev.getAction() != KeyEvent.ACTION_DOWN) return true;
+                      String t = url.getText().toString().trim();
+                      if (!t.contains(".") || t.contains(" ")) t = "https://www.google.com/search?q=" + Uri.encode(t);
+                      else if (!t.startsWith("http")) t = "https://" + t;
+                      web.loadUrl(t);
+                      web.requestFocus();
+                      return true;
+                  });
+                  browser.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  web.loadUrl("https://www.google.com");
+
+                  info = new TextView(this);
+                  info.setTextSize(20);
+                  info.setText("Bu cihaza göndermek için\nIP: " + address() + "\nKod: " + save.getInt("code", 0)
+                      + "\nGelen dosyalar İndirilenler klasörüne kaydedilir.\n");
+                  files.addView(info);
+                  ip = field(files, "Karşı cihazın (TV) IP adresi", "ip");
+                  code = field(files, "Karşı cihazın kodu", "other");
+                  Button send = button("DOSYA SEÇ VE GÖNDER");
+                  files.addView(send);
+                  send.setOnClickListener(v -> {
+                      try {
+                          Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                          startActivityForResult(i, 2);
+                      } catch (Exception e) { toast("Bu cihazda dosya seçici yok"); }
+                  });
+
+                  root.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
+                  root.addView(files, new LinearLayout.LayoutParams(-1, 0, 1));
+                  files.setVisibility(View.GONE);
+                  one.setOnClickListener(v -> { browser.setVisibility(View.VISIBLE); files.setVisibility(View.GONE); });
+                  two.setOnClickListener(v -> { browser.setVisibility(View.GONE); files.setVisibility(View.VISIBLE); });
+                  setContentView(root);
+                  listen();
+              }
+
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+
+              LinearLayout column() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(1);
+                  return l;
+              }
+
+              Button button(String text) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  return b;
+              }
+
+              EditText field(LinearLayout parent, String hint, String key) {
+                  EditText t = new EditText(this);
+                  t.setHint(hint);
+                  t.setSingleLine();
+                  t.setText(save.getString(key, ""));
+                  parent.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                  return t;
+              }
+
+              void toast(String s) {
+                  runOnUiThread(() -> Toast.makeText(this, s, 1).show());
+              }
+
+              String address() {
+                  try {
+                      for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                          for (InetAddress a : Collections.list(n.getInetAddresses()))
+                              if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a.getHostAddress();
+                  } catch (Exception e) {}
+                  return "Wi-Fi yok";
+              }
+
+              protected void onActivityResult(int request, int result, Intent data) {
+                  if (request != 2 || result != RESULT_OK || data == null) return;
+                  final Uri uri = data.getData();
+                  final String host = ip.getText().toString().trim(), key = code.getText().toString().trim();
+                  save.edit().putString("ip", host).putString("other", key).apply();
+                  toast("Gönderiliyor...");
+                  new Thread(() -> {
+                      try (Socket s = new Socket()) {
+                          String name = "dosya";
+                          try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                              if (c != null && c.moveToFirst())
+                                  name = c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
+                          }
+                          s.connect(new InetSocketAddress(host, 8090), 4000);
+                          DataOutputStream out = new DataOutputStream(s.getOutputStream());
+                          out.writeUTF(key);
+                          out.writeUTF(name);
+                          try (InputStream in = getContentResolver().openInputStream(uri)) { copy(in, out); }
+                          s.shutdownOutput();
+                          boolean ok = new DataInputStream(s.getInputStream()).readBoolean();
+                          toast(ok ? "Gönderildi: " + name : "Karşı taraf kaydedemedi");
+                      } catch (Exception e) { toast("Gönderilemedi: IP, kod ve Wi-Fi'yi kontrol et"); }
+                  }).start();
+              }
+
+              static void copy(InputStream in, OutputStream out) throws IOException {
+                  byte[] buf = new byte[65536];
+                  int n;
+                  while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                  out.flush();
+              }
+
+              static void listen() {
+                  if (server != null) return;
+                  try { server = new ServerSocket(8090); } catch (Exception e) { return; }
+                  new Thread(() -> {
+                      while (true) {
+                          try (Socket s = server.accept()) {
+                              s.setSoTimeout(15000);
+                              DataInputStream in = new DataInputStream(s.getInputStream());
+                              Main m = current;
+                              if (!in.readUTF().equals("" + m.save.getInt("code", 0))) continue;
+                              String name = new File(in.readUTF()).getName();
+                              boolean ok = m.store(name, in);
+                              new DataOutputStream(s.getOutputStream()).writeBoolean(ok);
+                              m.toast(ok ? "Dosya geldi: " + name : "Dosya kaydedilemedi");
+                          } catch (Exception e) {}
+                      }
+                  }).start();
+              }
+
+              boolean store(String name, InputStream in) {
+                  try {
+                      OutputStream out;
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          ContentValues v = new ContentValues();
+                          v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                          Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                          out = getContentResolver().openOutputStream(u);
+                      } else {
+                          File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                          dir.mkdirs();
+                          out = new FileOutputStream(new File(dir, name));
+                      }
+                      try (OutputStream o = out) { copy(in, o); }
+                      return true;
+                  } catch (Exception e) { return false; }
+              }
+          }
+          EOF
+
+      - name: APK derle
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-arac-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
